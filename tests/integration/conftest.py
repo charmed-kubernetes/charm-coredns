@@ -27,6 +27,11 @@ def pytest_addoption(parser):
         action="store",
         help="Juju kubernetes cloud to reuse; if not provided, will create a new cloud",
     )
+    parser.addoption(
+        "--series",
+        action="store",
+        help="Series for the kubernetes-core machines; defaults to the bundle series",
+    )
 
 
 @pytest_asyncio.fixture(scope="module")
@@ -48,6 +53,10 @@ async def charmed_kubernetes(ops_test):
 
         if deploy:
             cmd = f"juju deploy -m {ops_test.model_full_name} kubernetes-core --channel=latest/edge"
+            if series := ops_test.request.config.getoption("--series"):
+                overlay = ops_test.tmp_path / "series.yaml"
+                overlay.write_text(f"series: {series}\n")
+                cmd += f" --overlay={overlay}"
             await ops_test.run(*shlex.split(cmd), check=True)
             # await model.deploy("kubernetes-core", channel="latest/edge")
 
