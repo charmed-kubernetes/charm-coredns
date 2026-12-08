@@ -186,6 +186,26 @@ def test_reconcile_through_install_manifests(harness):
     assert harness.charm.unit.status.message == "Map -> Failure -> Errors"
 
 
+def test_reconcile_applies_new_default_release_on_refresh(harness):
+    harness.update_config({"coredns_release": ""})
+    harness.begin()
+    harness.enable_hooks()
+    default_release = mock.PropertyMock(return_value="v1.13.1")
+
+    with (
+        mock.patch.object(type(harness.charm.manifest), "default_release", default_release),
+        mock.patch.object(harness.charm.collector, "analyze_resources", return_value=[]),
+        mock.patch.object(harness.charm.manifest, "apply_manifests") as apply,
+        mock.patch.object(harness.charm, "_update_status"),
+    ):
+        harness.set_leader(True)
+        apply.assert_called_once_with()
+
+        default_release.return_value = "v1.14.2"
+        harness.charm.on.upgrade_charm.emit()
+        assert apply.call_count == 2
+
+
 def test_reconcile_through_update_status(harness):
     harness.begin()
     harness.enable_hooks()

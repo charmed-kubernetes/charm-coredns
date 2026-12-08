@@ -170,7 +170,7 @@ class CoreDNSManifests(Manifests):
 
     def hash(self) -> str:
         """Calculate a hash of the current configuration."""
-        json_str = json.dumps(self.config, sort_keys=True)
+        json_str = json.dumps({**self.config, "release": self.current_release}, sort_keys=True)
         hasher = hashlib.sha256()
         hasher.update(json_str.encode())
         return hasher.hexdigest()
