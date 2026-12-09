@@ -4,7 +4,7 @@
 """Dispatch logic for the CoreDNS operator charm."""
 
 import logging
-from typing import List, cast
+from typing import List, Optional, cast
 
 import charms.contextual_status as status
 import ops
@@ -157,6 +157,7 @@ class CoreDNSCharm(ops.CharmBase):
         if self.unit.is_leader():
             self.unit.status = ops.MaintenanceStatus("Deploying CoreDNS")
             self.unit.set_workload_version("")
+            self.manifest.cluster_ip = self._reusable_cluster_ip()
             for manifest in self.collector.manifests.values():
                 try:
                     manifest.apply_manifests()
@@ -174,6 +175,15 @@ class CoreDNSCharm(ops.CharmBase):
         for manifest in self.collector.manifests.values():
             self._purge_manifest(manifest)
         self.stored.config_hash = 0
+
+    def _reusable_cluster_ip(self) -> Optional[str]:
+        """Return the previously published DNS address when kube-dns is missing."""
+        if self.manifest.get_service_address():
+            return None
+        for rel in self.model.relations.get("dns-provider", []):
+            if address := rel.data[self.unit].get("sdn-ip"):
+                return address
+        return None
 
     @status.on_error(ops.WaitingStatus("Manifest purge failed."))
     def _purge_manifest(self, manifest: Manifests) -> None:

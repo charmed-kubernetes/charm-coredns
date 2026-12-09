@@ -1,7 +1,7 @@
 import unittest.mock as mock
 
 import pytest
-from lightkube.models.core_v1 import Service
+from lightkube.models.core_v1 import Service, ServiceSpec
 from lightkube.models.meta_v1 import ObjectMeta
 from ops.manifests import (
     HashableResource,
@@ -253,3 +253,24 @@ def test_reconcile_keeps_manifests_while_app_remains(harness, event):
     delete.assert_not_called()
     assert not harness.charm.stored.destroying
     assert harness.charm.unit.status.name == "active"
+
+
+@pytest.mark.parametrize(
+    "existing_ip,expected_ip", [(None, "10.152.183.67"), ("10.152.183.190", None)]
+)
+def test_install_reuses_published_dns_ip(
+    harness, lk_client, api_error_klass, existing_ip, expected_ip
+):
+    rel = harness.add_relation("dns-provider", "kubernetes-control-plane")
+    harness.update_relation_data(rel, "coredns/0", {"sdn-ip": "10.152.183.67"})
+    harness.set_leader(True)
+    harness.begin()
+    if existing_ip:
+        lk_client.get.return_value = Service(spec=ServiceSpec(clusterIP=existing_ip))
+    else:
+        lk_client.get.side_effect = api_error_klass()
+
+    harness.charm.install_manifests(config_hash="new")
+
+    applied = [c.args[0] for c in lk_client.apply.call_args_list]
+    assert [s.spec.clusterIP for s in applied if s.kind == "Service"] == [expected_ip]
