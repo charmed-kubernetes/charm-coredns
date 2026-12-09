@@ -222,11 +222,34 @@ def test_reconcile_through_update_status(harness):
     assert harness.charm.unit.status.message == "Ready"
 
 
-def test_reconcile_through_destroying(harness):
+@pytest.mark.parametrize("event", ["stop", "remove"])
+def test_reconcile_through_destroying(harness, event):
     harness.begin()
     harness.set_leader(True)
+    harness.set_planned_units(0)
     harness.enable_hooks()
 
-    harness.charm.on.stop.emit()
+    with mock.patch.object(harness.charm.manifest, "delete_manifests") as delete:
+        getattr(harness.charm.on, event).emit()
+    delete.assert_called_once_with(ignore_unauthorized=True, ignore_not_found=True)
     assert harness.charm.unit.status.name == "blocked"
     assert harness.charm.unit.status.message == "Removing CoreDNS"
+
+
+@pytest.mark.parametrize("event", ["stop", "remove"])
+def test_reconcile_keeps_manifests_while_app_remains(harness, event):
+    harness.begin()
+    harness.set_leader(True)
+    harness.set_planned_units(1)
+    harness.enable_hooks()
+
+    with (
+        mock.patch.object(harness.charm.collector, "analyze_resources", return_value=[]),
+        mock.patch.object(harness.charm.manifest, "apply_manifests"),
+        mock.patch.object(harness.charm, "_update_status"),
+        mock.patch.object(harness.charm.manifest, "delete_manifests") as delete,
+    ):
+        getattr(harness.charm.on, event).emit()
+    delete.assert_not_called()
+    assert not harness.charm.stored.destroying
+    assert harness.charm.unit.status.name == "active"

@@ -181,13 +181,12 @@ class CoreDNSCharm(ops.CharmBase):
         manifest.delete_manifests(ignore_unauthorized=True, ignore_not_found=True)
 
     def _destroying(self, event: ops.EventBase) -> bool:
-        """Check if the charm is being destroyed."""
+        """Check if the application is being removed."""
         if cast(bool, self.stored.destroying):
             return True
         if isinstance(event, (ops.StopEvent, ops.RemoveEvent)):
-            self.stored.destroying = True
-            return True
-        return False
+            self.stored.destroying = self.app.planned_units() == 0
+        return cast(bool, self.stored.destroying)
 
 
 if __name__ == "__main__":
