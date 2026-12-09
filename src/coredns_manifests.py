@@ -17,6 +17,7 @@ from lightkube.models.rbac_v1 import ClusterRole, ClusterRoleBinding
 from lightkube.resources.core_v1 import Service as Service_Res
 from ops.manifests import (
     ConfigRegistry,
+    HashableResource,
     ManifestClientError,
     ManifestLabel,
     Manifests,
@@ -201,10 +202,10 @@ class CoreDNSManifests(Manifests):
                 return f"Provider manifests waiting for definition of {prop}"
         return None
 
-    def apply_manifests(self):
-        """Apply manifests, allocating a new DNS address if the requested one is rejected."""
+    def apply_resources(self, *resources: HashableResource):
+        """Apply resources, allocating a new DNS address if the requested one is rejected."""
         try:
-            super().apply_manifests()
+            super().apply_resources(*resources)
         except ManifestClientError as e:
             if not (self.cluster_ip and _rejected_service(e)):
                 raise
@@ -215,7 +216,10 @@ class CoreDNSManifests(Manifests):
                 e.__cause__,
             )
             self.cluster_ip = None
-            super().apply_manifests()
+            adjust_service = AdjustService(self)
+            for rsc in resources:
+                adjust_service(rsc.resource)
+            super().apply_resources(*resources)
 
     def get_service_address(self) -> str:
         """Get the ClusterIP address of the CoreDNS service."""

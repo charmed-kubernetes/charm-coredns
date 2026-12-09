@@ -35,16 +35,19 @@ def test_service_cluster_ip(manifest):
 
 
 def test_apply_falls_back_to_dynamic_cluster_ip(manifest, lk_client):
+    applied_ips = []
+
     def apply(obj, force):
-        if obj.kind == "Service" and obj.spec.clusterIP:
-            raise _invalid("Service", "kube-dns")
+        if obj.kind == "Service":
+            applied_ips.append(obj.spec.clusterIP)
+            if obj.spec.clusterIP:
+                raise _invalid("Service", "kube-dns")
 
     lk_client.apply.side_effect = apply
     manifest.cluster_ip = "10.152.183.67"
     manifest.apply_manifests()
 
-    applied = [c.args[0] for c in lk_client.apply.call_args_list]
-    assert [s.spec.clusterIP for s in applied if s.kind == "Service"] == ["10.152.183.67", None]
+    assert applied_ips == ["10.152.183.67", None]
     assert manifest.cluster_ip is None
 
 

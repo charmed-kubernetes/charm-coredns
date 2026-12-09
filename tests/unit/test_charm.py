@@ -1,6 +1,7 @@
 import unittest.mock as mock
 
 import pytest
+from lightkube import ApiError
 from lightkube.models.core_v1 import Service, ServiceSpec
 from lightkube.models.meta_v1 import ObjectMeta
 from ops.manifests import (
@@ -85,6 +86,28 @@ def test_action_sync_resources_install_failure(harness, lk_client, api_error_kla
     )
 
 
+def test_action_sync_resources_reuses_published_dns_ip(harness, lk_client, api_error_klass):
+    rel = harness.add_relation("dns-provider", "kubernetes-control-plane")
+    harness.update_relation_data(rel, "coredns/0", {"sdn-ip": "10.152.183.67"})
+    harness.begin()
+    lk_client.get.side_effect = api_error_klass()
+    applied_ips = []
+
+    def apply(obj, force):
+        if obj.kind == "Service":
+            applied_ips.append(obj.spec.clusterIP)
+            if obj.spec.clusterIP:
+                raise ApiError(
+                    status={"code": 422, "details": {"kind": "Service", "name": "kube-dns"}}
+                )
+
+    lk_client.apply.side_effect = apply
+    action = harness.run_action("sync-resources", {})
+
+    assert "result" not in action.results
+    assert applied_ips == ["10.152.183.67", None]
+
+
 @pytest.fixture()
 def update_status_charm(harness):
     harness.set_leader(True)
@@ -108,6 +131,8 @@ def test_update_status_unready(update_status_charm):
 
 
 def test_update_status_no_address(update_status_charm):
+    rel = update_status_charm.model.get_relation("dns-provider")
+    rel.data[update_status_charm.unit]["sdn-ip"] = "10.152.183.67"
     with mock.patch.object(
         update_status_charm.manifest, "get_service_address"
     ) as mock_service_address:
@@ -115,6 +140,7 @@ def test_update_status_no_address(update_status_charm):
         update_status_charm.on.update_status.emit()
     assert update_status_charm.unit.status.name == "waiting"
     assert update_status_charm.unit.status.message == "Waiting for DNS service address"
+    assert rel.data[update_status_charm.unit]["sdn-ip"] == "10.152.183.67"
 
 
 def test_update_status_ready(update_status_charm):
@@ -274,3 +300,15 @@ def test_install_reuses_published_dns_ip(
 
     applied = [c.args[0] for c in lk_client.apply.call_args_list]
     assert [s.spec.clusterIP for s in applied if s.kind == "Service"] == [expected_ip]
+
+
+def test_install_manifests_records_hash_only_after_leader_apply(harness):
+    harness.begin()
+    with mock.patch.object(harness.charm.manifest, "apply_manifests") as apply:
+        harness.charm.install_manifests(config_hash="new")
+        assert harness.charm.stored.config_hash == ""
+
+        harness.set_leader(True)
+        harness.charm.install_manifests(config_hash="new")
+    apply.assert_called_once_with()
+    assert harness.charm.stored.config_hash == "new"

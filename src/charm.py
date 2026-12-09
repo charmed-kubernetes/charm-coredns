@@ -58,6 +58,7 @@ class CoreDNSCharm(ops.CharmBase):
     def _sync_resources(self, event: ops.ActionEvent) -> None:
         manifests = event.params.get("manifest", "")
         resources = event.params.get("resources", "")
+        self.manifest.cluster_ip = self._reusable_cluster_ip()
         try:
             self.collector.apply_missing_resources(event, manifests, resources)
         except ManifestClientError as e:
@@ -68,8 +69,8 @@ class CoreDNSCharm(ops.CharmBase):
             self.stored.deployed = True
 
     def _update_status(self) -> None:
-        address = self.manifest.get_service_address()
-        self._provide_kube_dns(address)
+        if address := self.manifest.get_service_address():
+            self._provide_kube_dns(address)
         if unready := self.collector.unready:
             status.add(ops.WaitingStatus(", ".join(unready)))
             raise status.ReconcilerError("Waiting for deployment")
@@ -166,8 +167,7 @@ class CoreDNSCharm(ops.CharmBase):
                     status.add(ops.WaitingStatus(failure_msg))
                     logger.warning("Encountered retriable installation error: %s", e)
                     raise status.ReconcilerError(failure_msg)
-
-        self.stored.config_hash = config_hash
+            self.stored.config_hash = config_hash
 
     def _purge_all_manifests(self) -> None:
         """Purge resources created by this charm."""
