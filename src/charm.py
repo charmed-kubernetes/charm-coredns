@@ -4,7 +4,7 @@
 """Dispatch logic for the CoreDNS operator charm."""
 
 import logging
-from typing import List, cast
+from typing import List, Optional, cast
 
 import charms.contextual_status as status
 import ops
@@ -58,6 +58,7 @@ class CoreDNSCharm(ops.CharmBase):
     def _sync_resources(self, event: ops.ActionEvent) -> None:
         manifests = event.params.get("manifest", "")
         resources = event.params.get("resources", "")
+        self.manifest.cluster_ip = self._reusable_cluster_ip()
         try:
             self.collector.apply_missing_resources(event, manifests, resources)
         except ManifestClientError as e:
@@ -68,8 +69,8 @@ class CoreDNSCharm(ops.CharmBase):
             self.stored.deployed = True
 
     def _update_status(self) -> None:
-        address = self.manifest.get_service_address()
-        self._provide_kube_dns(address)
+        if address := self.manifest.get_service_address():
+            self._provide_kube_dns(address)
         if unready := self.collector.unready:
             status.add(ops.WaitingStatus(", ".join(unready)))
             raise status.ReconcilerError("Waiting for deployment")
@@ -157,6 +158,7 @@ class CoreDNSCharm(ops.CharmBase):
         if self.unit.is_leader():
             self.unit.status = ops.MaintenanceStatus("Deploying CoreDNS")
             self.unit.set_workload_version("")
+            self.manifest.cluster_ip = self._reusable_cluster_ip()
             for manifest in self.collector.manifests.values():
                 try:
                     manifest.apply_manifests()
@@ -165,8 +167,7 @@ class CoreDNSCharm(ops.CharmBase):
                     status.add(ops.WaitingStatus(failure_msg))
                     logger.warning("Encountered retriable installation error: %s", e)
                     raise status.ReconcilerError(failure_msg)
-
-        self.stored.config_hash = config_hash
+            self.stored.config_hash = config_hash
 
     def _purge_all_manifests(self) -> None:
         """Purge resources created by this charm."""
@@ -175,19 +176,27 @@ class CoreDNSCharm(ops.CharmBase):
             self._purge_manifest(manifest)
         self.stored.config_hash = 0
 
+    def _reusable_cluster_ip(self) -> Optional[str]:
+        """Return the previously published DNS address when kube-dns is missing."""
+        if self.manifest.get_service_address():
+            return None
+        for rel in self.model.relations.get("dns-provider", []):
+            if address := rel.data[self.unit].get("sdn-ip"):
+                return address
+        return None
+
     @status.on_error(ops.WaitingStatus("Manifest purge failed."))
     def _purge_manifest(self, manifest: Manifests) -> None:
         """Purge resources created by this charm by manifest."""
         manifest.delete_manifests(ignore_unauthorized=True, ignore_not_found=True)
 
     def _destroying(self, event: ops.EventBase) -> bool:
-        """Check if the charm is being destroyed."""
+        """Check if the application is being removed."""
         if cast(bool, self.stored.destroying):
             return True
         if isinstance(event, (ops.StopEvent, ops.RemoveEvent)):
-            self.stored.destroying = True
-            return True
-        return False
+            self.stored.destroying = self.app.planned_units() == 0
+        return cast(bool, self.stored.destroying)
 
 
 if __name__ == "__main__":

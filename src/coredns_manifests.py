@@ -9,12 +9,20 @@ from string import Template
 from typing import Dict, Optional, Type, TypeVar
 
 from httpx import HTTPError
+from lightkube import ApiError
 from lightkube.core.resource import NamespacedResource
 from lightkube.models.apps_v1 import Deployment
 from lightkube.models.core_v1 import ConfigMap, Service, ServiceAccount
 from lightkube.models.rbac_v1 import ClusterRole, ClusterRoleBinding
 from lightkube.resources.core_v1 import Service as Service_Res
-from ops.manifests import ConfigRegistry, ManifestLabel, Manifests, Patch
+from ops.manifests import (
+    ConfigRegistry,
+    HashableResource,
+    ManifestClientError,
+    ManifestLabel,
+    Manifests,
+    Patch,
+)
 from ops.manifests.manipulations import Subtraction
 
 log = logging.getLogger(__file__)
@@ -35,6 +43,15 @@ def _matches(obj, kind: Type[T], name: str) -> Optional[T]:
     if isinstance(obj, kind) and obj.metadata and obj.metadata.name == name:
         return obj
     return None
+
+
+def _rejected_service(error: ManifestClientError) -> bool:
+    """Check if the API server rejected the kube-dns Service as invalid."""
+    cause = error.__cause__
+    if not isinstance(cause, ApiError) or cause.status.code != 422:
+        return False
+    details = cause.status.details
+    return bool(details and details.kind == "Service" and details.name == SERVICE_NAME)
 
 
 class AdjustNamespace(Patch):
@@ -123,7 +140,7 @@ class AdjustService(Patch):
         if not _matches(obj, Service, SERVICE_NAME):
             return
         assert obj.spec
-        obj.spec.clusterIP = None
+        obj.spec.clusterIP = self.manifests.cluster_ip
 
 
 class AdjustServiceAccount(Subtraction):
@@ -157,6 +174,7 @@ class CoreDNSManifests(Manifests):
         ]
         super().__init__("coredns", charm.model, "upstream/coredns", manipulations)
         self.charm = charm
+        self.cluster_ip: Optional[str] = None
 
     @property
     def config(self) -> Dict:
@@ -170,7 +188,7 @@ class CoreDNSManifests(Manifests):
 
     def hash(self) -> str:
         """Calculate a hash of the current configuration."""
-        json_str = json.dumps(self.config, sort_keys=True)
+        json_str = json.dumps({**self.config, "release": self.current_release}, sort_keys=True)
         hasher = hashlib.sha256()
         hasher.update(json_str.encode())
         return hasher.hexdigest()
@@ -183,6 +201,25 @@ class CoreDNSManifests(Manifests):
             if not value:
                 return f"Provider manifests waiting for definition of {prop}"
         return None
+
+    def apply_resources(self, *resources: HashableResource):
+        """Apply resources, allocating a new DNS address if the requested one is rejected."""
+        try:
+            super().apply_resources(*resources)
+        except ManifestClientError as e:
+            if not (self.cluster_ip and _rejected_service(e)):
+                raise
+            log.warning(
+                "Cannot reuse ClusterIP %s for Service %s, allocating a new one: %s",
+                self.cluster_ip,
+                SERVICE_NAME,
+                e.__cause__,
+            )
+            self.cluster_ip = None
+            adjust_service = AdjustService(self)
+            for rsc in resources:
+                adjust_service(rsc.resource)
+            super().apply_resources(*resources)
 
     def get_service_address(self) -> str:
         """Get the ClusterIP address of the CoreDNS service."""
